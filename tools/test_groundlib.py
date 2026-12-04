@@ -57,6 +57,14 @@ class SeamTests(unittest.TestCase):
         self.assertLessEqual(s["worst"], g.SEAM_MAX, s)
         self.assertGreaterEqual(g.band_detail(out, weights), g.BAND_DETAIL_MIN)
 
+    def test_a_painter_that_does_not_wrap_still_tiles(self):
+        # SDXL paints the cross arms without knowing the picture wraps, so the arm ends
+        # meet badly at the edges unless repair() mends them (found in the slice B trial).
+        fresh = lambda shifted, mask: not_tileable(seed=9)
+        out, weights = g.repair(tileable(seed=5), fresh)
+        s = g.seam_scores(out)
+        self.assertLessEqual(s["worst"], g.SEAM_MAX, s)
+
     def test_a_smeared_repair_fails_band_detail(self):
         smear = lambda shifted, mask: ndimage.gaussian_filter(shifted, (8, 8, 0), mode="wrap")
         out, weights = g.repair(tileable(sigma=1.0), smear)
@@ -75,6 +83,22 @@ class SeamTests(unittest.TestCase):
         warm = lambda shifted, mask: np.clip(g.half_shift(base) * np.array([1.12, 1.0, 0.88], np.float32), 0, 1)
         out, weights = g.repair(base, lambda shifted, mask: g.match_tone(warm(shifted, mask), shifted, mask))
         self.assertLess(g.band_tone(out, weights), g.BAND_TONE_MAX)
+
+    def test_a_crack_painted_along_the_old_seam_is_caught(self):
+        base = tileable(seed=5, sigma=1.5)
+        self.assertLessEqual(g.seam_line(g.half_shift(base)), g.SEAM_LINE_MAX)
+        cracked = g.half_shift(base).copy()
+        c = N // 2
+        cracked[c - 40:c + 40, c - 1:c + 1] *= 0.2  # a short dark crack on the vertical seam line
+        self.assertGreater(g.seam_line(cracked), g.SEAM_LINE_MAX)
+
+    def test_prefill_leaves_no_hard_edge_in_the_mask(self):
+        shifted = g.half_shift(not_tileable())
+        mask = (g.cross_weights(N, N, 48, 16) > 0).astype(np.float32)
+        filled = g.prefill(shifted, mask)
+        self.assertTrue(np.array_equal(filled[mask == 0], shifted[mask == 0]))
+        edge = lambda a: np.abs(np.diff(g.luminance(a), axis=1))[:, N // 2 - 1].mean()
+        self.assertLess(edge(filled), edge(shifted) / 3)
 
     def test_repair_changes_only_the_cross(self):
         img = not_tileable()

@@ -8,7 +8,7 @@ For every row of the sets TSV (see ground/README.md) and every candidate:
   2. make it tile: shift half a tile, repaint the centre cross by SDXL inpainting (spec GT3);
   3. hold its mean colour to `compare` when `colour` is "hold" (GT6);
   4. work out height and normal maps (GT2);
-  5. write checks.json (seam, band detail, band tone, power of two, delta E: GT7), a 3x3 repeat sheet
+  5. write checks.json (seam, band detail, band tone, seam line, power of two, delta E: GT7), a 3x3 repeat sheet
      and a game-view preview per repeat; then one contact sheet per set, today's texture first.
 
 Output: runs/ground/<set>/<candidate>/ and runs/ground/<set>/contact.png.
@@ -155,7 +155,7 @@ class Offline:
 
     def inpaint(self, s, seed, shifted, mask):
         rng = np.random.default_rng(seed + 500_000)
-        fill = ndimage.gaussian_filter(rng.random(shifted.shape).astype(np.float32), (3, 3, 0), mode="wrap")
+        fill = ndimage.gaussian_filter(rng.random(shifted.shape).astype(np.float32), (3, 3, 0), mode="reflect")  # like SDXL: does not wrap
         fill = (fill - fill.mean(axis=(0, 1))) / fill.std(axis=(0, 1))
         return (fill * shifted.std(axis=(0, 1)) + shifted.mean(axis=(0, 1))).astype(np.float32)
 
@@ -174,7 +174,7 @@ def start_comfy(host, timeout=240):
     log = open(os.path.join(ROOT, "comfy-log.txt"), "ab")
     proc = subprocess.Popen(
         [os.path.join(COMFY_DIR, "python_embeded", "python.exe"), "-s", os.path.join("ComfyUI", "main.py"),
-         "--windows-standalone-build", "--fp32-vae"],
+         "--windows-standalone-build", "--fp32-vae", "--disable-auto-launch"],
         cwd=COMFY_DIR, stdout=log, stderr=subprocess.STDOUT)
     end = time.time() + timeout
     while time.time() < end:
@@ -215,7 +215,8 @@ def run_set(s, painter, out_root, n, view_size, band, feather):
         t0 = time.time()
         raw = painter.make(s, seed, source)
         tiled, weights = g.repair(
-            raw, lambda shifted, mask: g.match_tone(painter.inpaint(s, seed, shifted, mask), shifted, mask), band, feather)
+            raw, lambda shifted, mask: g.match_tone(painter.inpaint(s, seed, g.prefill(shifted, mask), mask), shifted, mask),
+            band, feather)
         if s["colour"] == "hold":
             tiled = g.hold_colour(tiled, compare)
         height = g.height_map(tiled)
@@ -224,11 +225,13 @@ def run_set(s, painter, out_root, n, view_size, band, feather):
         seam = g.seam_scores(tiled)
         detail = g.band_detail(tiled, weights)
         tone = g.band_tone(tiled, weights)
+        line = g.seam_line(tiled)
         checks = {
             "set": s["id"], "seed": seed, "size": size,
             "seam": seam, "seam_ok": seam["worst"] <= g.SEAM_MAX,
             "band_detail": detail, "band_detail_ok": detail >= g.BAND_DETAIL_MIN,
             "band_tone": tone, "band_tone_ok": tone <= g.BAND_TONE_MAX,
+            "seam_line": line, "seam_line_ok": line <= g.SEAM_LINE_MAX,
             "power_of_two": g.is_power_of_two(tiled.shape[0]) and tiled.shape[0] == tiled.shape[1],
         }
         if compare is not None:
@@ -249,7 +252,7 @@ def run_set(s, painter, out_root, n, view_size, band, feather):
             json.dump(checks, f, indent=2)
         rows.append({"name": name, "colour": tiled, "checks": checks})
         print(f"{s['id']}/{name}: {'PASS' if checks['pass'] else 'FAIL'} seam {seam['worst']:.2f} "
-              f"band {detail:.2f} tone {tone:.2f}" + (f" dE {checks['delta_e']:.2f}" if "delta_e" in checks else "") +
+              f"band {detail:.2f} tone {tone:.2f} line {line:.2f}" + (f" dE {checks['delta_e']:.2f}" if "delta_e" in checks else "") +
               f" ({checks['seconds']} s)", flush=True)
 
     if compare is not None:
@@ -259,21 +262,23 @@ def run_set(s, painter, out_root, n, view_size, band, feather):
     return [r["checks"] for r in rows if r["name"] != "today"]
 
 
-def contact(s, rows, path, thumb=320):
-    """One row per candidate (today's texture first): 3x3 sheet, then a game view per repeat."""
+def contact(s, rows, path, thumb=480):
+    """One row per candidate (today's texture first): a 2x2 repeat, big enough to show a grid,
+    then the near (unfogged) half of the game's camera view at each repeat."""
     cols = 1 + len(s["repeats"])
     vw = int(thumb * 16 / 9)
     width = thumb + (cols - 1) * vw
     sheet = Image.new("RGB", (width, thumb * len(rows)), (20, 20, 20))
     for i, row in enumerate(rows):
         y = i * thumb
-        sheet.paste(g.repeat_sheet(row["colour"], n=3, tile=thumb // 3).resize((thumb, thumb)), (0, y))
+        sheet.paste(g.repeat_sheet(row["colour"], n=2, tile=thumb // 2).resize((thumb, thumb)), (0, y))
         for j, r in enumerate(s["repeats"]):
-            sheet.paste(g.game_view(row["colour"], r, width=vw, height=thumb, ss=1), (thumb + j * vw, y))
+            view = g.game_view(row["colour"], r, width=vw, height=thumb * 2, ss=1)
+            sheet.paste(view.crop((0, thumb, vw, thumb * 2)), (thumb + j * vw, y))
         c = row["checks"]
         lines = [f"{s['id']} {row['name']}", f"seam {c['seam']['worst']:.2f}"]
         if "band_detail" in c:
-            lines.append(f"band {c['band_detail']:.2f}  tone {c['band_tone']:.2f}")
+            lines.append(f"band {c['band_detail']:.2f}  tone {c['band_tone']:.2f}  line {c.get('seam_line', float('nan')):.2f}")
         if c.get("delta_e") is not None:
             lines.append(f"dE {c['delta_e']:.2f}")
         if "pass" in c:
@@ -282,6 +287,20 @@ def contact(s, rows, path, thumb=320):
         sheet.paste(g.label(sheet.crop((0, y, width, y + thumb)), lines,
                             (255, 255, 255) if c.get("pass", True) else (255, 110, 90)), (0, y))
     sheet.save(path)
+
+
+def rebuild_contact(s, out_root):
+    set_dir = os.path.join(out_root, s["id"])
+    rows = []
+    if s["compare"]:
+        compare = g.load_rgb(s["compare"], s["size"])
+        rows.append({"name": "today", "colour": compare, "checks": {"seam": g.seam_scores(compare)}})
+    for name in sorted(d for d in os.listdir(set_dir) if os.path.isfile(os.path.join(set_dir, d, "checks.json"))):
+        with open(os.path.join(set_dir, name, "checks.json"), encoding="utf-8") as f:
+            checks = json.load(f)
+        rows.append({"name": name, "colour": g.load_rgb(os.path.join(set_dir, name, "colour.png")), "checks": checks})
+    contact(s, rows, os.path.join(set_dir, "contact.png"))
+    print(os.path.join(set_dir, "contact.png"))
 
 
 # ---------------------------------------------------------------- main
@@ -297,10 +316,11 @@ def main(argv=None):
     p.add_argument("--offline", action="store_true", help="fake painter, no ComfyUI (pipeline test)")
     p.add_argument("--steps", type=int, default=30)
     p.add_argument("--cfg", type=float, default=6.0)
-    p.add_argument("--inpaint-denoise", type=float, default=0.9)
+    p.add_argument("--inpaint-denoise", type=float, default=1.0)
     p.add_argument("--band", type=int, default=96, help="half-width of the repainted cross, px at 1024")
     p.add_argument("--feather", type=int, default=32)
     p.add_argument("--view-size", default="1920x1080")
+    p.add_argument("--contact-only", action="store_true", help="rebuild contact sheets from existing output, no painting")
     a = p.parse_args(argv)
 
     sets = read_sets(a.sets)
@@ -310,6 +330,10 @@ def main(argv=None):
         if not sets:
             raise SystemExit(f"no set matches --only {a.only}")
     view_size = tuple(int(x) for x in a.view_size.lower().split("x"))
+    if a.contact_only:
+        for s in sets:
+            rebuild_contact(s, a.out)
+        return 0
 
     proc = None
     with tempfile.TemporaryDirectory(prefix="groundgen-") as work:

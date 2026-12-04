@@ -17,6 +17,7 @@ from scipy import ndimage
 SEAM_MAX = 1.15         # boundary difference at a seam / the largest of the other boundaries
 BAND_DETAIL_MIN = 0.8   # fine detail inside the repainted cross / outside it
 DELTA_E_MAX = 3.0       # GT6: a retune's average colour vs today's
+SEAM_LINE_MAX = 1.3     # fine detail along the old seam line vs elsewhere (a crack painted on it)
 BAND_TONE_MAX = 2.0     # average colour inside the repainted cross vs outside it (delta E)
 
 
@@ -106,20 +107,78 @@ def half_shift(img: np.ndarray) -> np.ndarray:
     return np.roll(img, (h // 2, w // 2), axis=(0, 1))
 
 
-def repair(img: np.ndarray, inpaint, band: int = 96, feather: int = 32):
-    """Shift by half a tile, have `inpaint(shifted, mask)` repaint the centre cross, blend it in.
+def patch_weights(h: int, w: int, centres, half: int, feather: int) -> np.ndarray:
+    """1 inside squares of side 2*half around each (row, col) centre, easing to 0 over feather px."""
+    rows, cols = np.arange(h)[:, None], np.arange(w)[None, :]
+    out = np.zeros((h, w), np.float32)
+    for r, c in centres:
+        dist = np.maximum(np.abs(rows - r), np.abs(cols - c))
+        out = np.maximum(out, np.clip((half + feather - dist) / max(feather, 1), 0.0, 1.0))
+    return out
 
-    `inpaint` gets the shifted picture and a 0/1 mask (1 = repaint) and returns a
-    picture the same size. Only the cross changes, so the new wrap edges (old
-    interior) stay exactly as they were. Returns (tiled picture, weights)."""
+
+def repair(img: np.ndarray, inpaint, band: int = 96, feather: int = 32):
+    """Make a picture tile: two inpainting passes. `inpaint(picture, mask)` gets a picture and a
+    0/1 mask (1 = repaint) and returns a picture the same size.
+
+    Pass 1 shifts by half a tile, so the old seams form a cross through the centre, and repaints
+    the cross. The arms of the cross run out to the picture's edges, and the painter doesn't know
+    the picture wraps, so where each arm crosses the wrap edge a short new seam appears (found in
+    the 2026-12-04 trial). Pass 2 shifts by a further quarter tile, which brings both arm ends
+    into the interior, and repaints a square patch over each. The picture is returned in pass 1's
+    orientation. Only the cross and the two patches change; everything else keeps the original
+    pixels. Returns (tiled picture, weights of every repainted pixel)."""
+    h, w = img.shape[:2]
     shifted = half_shift(img)
-    weights = cross_weights(img.shape[0], img.shape[1], band, feather)
+    cross = cross_weights(h, w, band, feather)
+    out = _paint(shifted, cross, inpaint)
+
+    q = (h // 4, w // 4)
+    rolled = np.roll(out, q, axis=(0, 1))
+    half = band // 2 + feather
+    patches = patch_weights(h, w, [(h // 2 + q[0], q[1]), (q[0], w // 2 + q[1])], half, feather)
+    out = np.roll(_paint(rolled, patches, inpaint), (-q[0], -q[1]), axis=(0, 1))
+    weights = np.maximum(cross, np.roll(patches, (-q[0], -q[1]), axis=(0, 1)))
+    return out.astype(np.float32), weights
+
+
+def _paint(picture, weights, inpaint):
     mask = (weights > 0).astype(np.float32)
-    painted = inpaint(shifted, mask)
-    if painted.shape != shifted.shape:
-        raise ValueError(f"inpaint returned {painted.shape}, expected {shifted.shape}")
+    painted = inpaint(picture, mask)
+    if painted.shape != picture.shape:
+        raise ValueError(f"inpaint returned {painted.shape}, expected {picture.shape}")
     w3 = weights[..., None]
-    return shifted * (1.0 - w3) + painted * w3, weights
+    return picture * (1.0 - w3) + painted * w3
+
+
+def prefill(picture: np.ndarray, mask: np.ndarray, sigma: float = 24.0) -> np.ndarray:
+    """Replace the masked area with a heavy blur of the picture, so the painter gets no hard edge.
+
+    Without it SDXL turns the old seam's edge, still faintly present at inpaint strength 0.9,
+    into a crack running along the repainted cross: a grid when the texture repeats (found in
+    the 2026-12-04 hardpan trial, 7 of 8 candidates)."""
+    blur = ndimage.gaussian_filter(picture, (sigma, sigma, 0), mode="wrap")
+    m = mask[..., None] > 0.5
+    return np.where(m, blur, picture).astype(np.float32)
+
+
+def seam_line(img: np.ndarray, half: int = 6, pieces: int = 8) -> float:
+    """Fine detail on a thin strip along the old seam lines (the centre cross of a repaired
+    picture) / fine detail everywhere outside the cross. The strip is cut into pieces and the
+    busiest piece counts, so a short crack painted along the line is caught too. Today's
+    accepted textures score about 0.9-1.0; a crack drawn along the seam scores well above."""
+    lum = luminance(img)
+    detail = np.abs(lum - ndimage.gaussian_filter(lum, 2.0, mode="wrap"))
+    h, w = lum.shape
+    weights = cross_weights(h, w, 96 * h // 1024, 32 * h // 1024)
+    outside = detail[weights == 0].mean()
+    near_x = np.abs(np.arange(w) - (w / 2 - 0.5)) < half
+    near_y = np.abs(np.arange(h) - (h / 2 - 0.5)) < half
+    worst = 0.0
+    for strip in (detail[:, near_x].mean(axis=1), detail[near_y, :].mean(axis=0)):
+        for piece in np.array_split(strip, pieces):
+            worst = max(worst, float(piece.mean()))
+    return worst / max(float(outside), 1e-9)
 
 
 def band_detail(img: np.ndarray, weights: np.ndarray) -> float:
