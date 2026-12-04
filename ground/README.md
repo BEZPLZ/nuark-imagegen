@@ -64,3 +64,12 @@ One row per set, tab-separated. A row whose id starts with `#` is skipped.
 
 Calibration (2026-12-04): the seven accepted Prax ground textures score seam 0.85-1.07;
 `SandhavenReclaimedWood.png` (wall planks, not ground) has a real seam at 1.9.
+
+## Broken concrete (ground-look lever 4, 2026-12-04)
+
+The three `concrete-*` sets in `sets.tsv` hold today's colour, but none came out both quieter and
+still concrete: light img2img kept the contrast, heavier img2img and text-only drifted into
+flagstones and crazy paving. `concrete_quiet.py` builds five finalists, including today's
+texture with its contrast scaled about its own mean. **The user picked A, today's concrete at
+contrast x0.6** (19 against 33, mean colour unchanged, 1024 px), in
+`runs/ground/concrete-quiet/A-today-quiet/colour.png`. It goes into Prax after levers 1 and 2.
