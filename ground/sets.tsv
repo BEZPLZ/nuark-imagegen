@@ -1,0 +1,3 @@
+id	prompt	negative	source	denoise	repeats	size	compare	colour	seed
+hardpan	seamless top-down ground texture, sun-baked hardpan desert trail, cracked packed clay, fine grit and small pebbles, faint wheel ruts, dry and dusty, flat even overhead light, painterly game texture, high detail		Q:/claude/nuark/Assets/Art/Materials/SandhavenHardpanTrail.png	0.5	1,2	1024	Q:/claude/nuark/Assets/Art/Materials/SandhavenHardpanTrail.png	hold	1000
+scree	seamless top-down ground texture, mountain scree slope, loose broken grey-brown stone shards and gravel, sparse dry grit between rocks, flat even overhead light, painterly game texture, high detail			0.55	1,2	1024	Q:/claude/nuark/Assets/Art/Materials/SandhavenRubbleEarth.png	free	2000

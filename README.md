@@ -10,6 +10,8 @@ Started 2026-12-01. Reason: the free Codex account has no image generation.
 | `ComfyUI_windows_portable/ComfyUI/models/checkpoints/sd_xl_base_1.0.safetensors` | SDXL base 1.0 (OpenRAIL++, commercial use allowed) |
 | `downloads/` | original archives; can be deleted once installed |
 | `tools/` | Claude's scripts that call ComfyUI's API |
+| `ground/` | studio tool 2, seamless ground textures: set list and notes (see `ground/README.md`) |
+| `runs/` | generated output (not in git) |
 
 ## Licences (Prax is a commercial game)
 
@@ -60,3 +62,10 @@ Claude's scripts talk to the same address.
   chalk-white carved stone held by wide black tabs. First run: armor-head-universal-helm.
 
 - 2026-12-02: ladder icons 1056-1062 accepted in game, committed Prax 7b8d811e. ComfyUI stopped; start it again with ComfyUI_windows_portable/run_nvidia_gpu.bat (keeps --fp32-vae).
+
+## Ground textures (studio tool 2, from 2026-12-04)
+
+Spec: `LLM_Library/Develop/StudioTools/SPEC-ground-textures.md`. Code: `tools/groundlib.py` (checks and
+maps, no GPU) and `tools/groundgen.py` (ComfyUI driver). How to run: `ground/README.md`.
+
+Tests (no GPU): `venv\Scripts\python.exe -m unittest discover -s tools -p "test_*.py"`
