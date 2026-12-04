@@ -11,6 +11,7 @@ Started 2026-12-01. Reason: the free Codex account has no image generation.
 | `downloads/` | original archives; can be deleted once installed |
 | `tools/` | Claude's scripts that call ComfyUI's API |
 | `ground/` | studio tool 2, seamless ground textures: set list and notes (see `ground/README.md`) |
+| `comfy_nodes/nuark_seamless/` | our own ComfyUI nodes for tileable output; copied into ComfyUI by groundgen |
 | `runs/` | generated output (not in git) |
 
 ## Licences (Prax is a commercial game)

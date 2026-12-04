@@ -5,7 +5,10 @@
 
 For every row of the sets TSV (see ground/README.md) and every candidate:
   1. make a picture: txt2img, or img2img from `source` scaled to `size`;
-  2. make it tile: shift half a tile, repaint the centre cross by SDXL inpainting (spec GT3);
+  2. make it tile: by default SDXL paints it tileable from the start, through our own
+     nuark_seamless ComfyUI nodes (wrap-around padding; comfy_nodes/, copied in automatically).
+     --tiling inpaint instead shifts half a tile and repaints the seam cross (spec GT3 a; failed
+     the 2026-12-04 trial: SDXL draws a crack or a blur along the repainted band);
   3. hold its mean colour to `compare` when `colour` is "hold" (GT6);
   4. work out height and normal maps (GT2);
   5. write checks.json (seam, band detail, band tone, seam line, power of two, delta E: GT7), a 3x3 repeat sheet
@@ -67,10 +70,12 @@ def read_sets(path):
 # ---------------------------------------------------------------- painters
 
 class Comfy:
-    """Talks to a running ComfyUI. Core nodes only: nothing to install."""
+    """Talks to a running ComfyUI. With wrap=True the picture is painted tileable by our own
+    nuark_seamless nodes (comfy_nodes/); otherwise core nodes only."""
 
-    def __init__(self, host, steps, cfg, inpaint_denoise, workdir):
+    def __init__(self, host, steps, cfg, inpaint_denoise, workdir, wrap=False):
         self.host, self.steps, self.cfg, self.inpaint_denoise, self.workdir = host, steps, cfg, inpaint_denoise, workdir
+        self.wrap = wrap
 
     def _post(self, path, data):
         req = urllib.request.Request(self.host + path, data=json.dumps(data).encode(),
@@ -101,32 +106,38 @@ class Comfy:
                     return np.asarray(Image.open(r).convert("RGB"), dtype=np.float32) / 255.0
         raise RuntimeError("ComfyUI returned no image")
 
-    def _base(self, prompt, negative):
-        return {
+    def _base(self, prompt, negative, wrap=False):
+        graph = {
             "ckpt": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "sd_xl_base_1.0.safetensors"}},
             "pos": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["ckpt", 1]}},
             "neg": {"class_type": "CLIPTextEncode", "inputs": {"text": negative, "clip": ["ckpt", 1]}},
-            "decode": {"class_type": "VAEDecode", "inputs": {"samples": ["sample", 0], "vae": ["ckpt", 2]}},
+            "decode": {"class_type": "NuarkSeamlessVAEDecode" if wrap else "VAEDecode",
+                       "inputs": {"samples": ["sample", 0], "vae": ["ckpt", 2]}},
             "save": {"class_type": "SaveImage", "inputs": {"images": ["decode", 0], "filename_prefix": "ground"}},
         }
+        if wrap:
+            graph["seamless"] = {"class_type": "NuarkSeamlessModel", "inputs": {"model": ["ckpt", 0]}}
+        return graph
 
-    def _sampler(self, latent, seed, denoise):
+    def _sampler(self, latent, seed, denoise, wrap=False):
         return {"class_type": "KSampler", "inputs": {
-            "model": ["ckpt", 0], "positive": ["pos", 0], "negative": ["neg", 0], "latent_image": latent,
+            "model": ["seamless", 0] if wrap else ["ckpt", 0], "positive": ["pos", 0], "negative": ["neg", 0],
+            "latent_image": latent,
             "seed": seed, "steps": self.steps, "cfg": self.cfg, "sampler_name": "dpmpp_2m",
             "scheduler": "karras", "denoise": denoise}}
 
     def make(self, s, seed, source_arr):
-        graph = self._base(s["prompt"], s["negative"])
+        graph = self._base(s["prompt"], s["negative"], self.wrap)
         if source_arr is None:
             graph["latent"] = {"class_type": "EmptyLatentImage",
                                "inputs": {"width": s["size"], "height": s["size"], "batch_size": 1}}
             denoise = 1.0
         else:
             graph["load"] = {"class_type": "LoadImage", "inputs": {"image": self._upload(source_arr, f"{s['id']}-source.png")}}
-            graph["latent"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["load", 0], "vae": ["ckpt", 2]}}
+            graph["latent"] = {"class_type": "NuarkSeamlessVAEEncode" if self.wrap else "VAEEncode",
+                               "inputs": {"pixels": ["load", 0], "vae": ["ckpt", 2]}}
             denoise = s["denoise"]
-        graph["sample"] = self._sampler(["latent", 0], seed, denoise)
+        graph["sample"] = self._sampler(["latent", 0], seed, denoise, self.wrap)
         return self._run(graph)
 
     def inpaint(self, s, seed, shifted, mask):
@@ -141,15 +152,20 @@ class Comfy:
 
 
 class Offline:
-    """Fake painter for tests: smoothed noise, tinted to look like ground. No GPU."""
+    """Fake painter for tests: smoothed noise, tinted to look like ground. No GPU.
+    Paints a tileable picture when wrap=True (like the seamless nodes), otherwise not (like SDXL)."""
+
+    def __init__(self, wrap=False):
+        self.wrap = wrap
 
     def make(self, s, seed, source_arr):
         rng = np.random.default_rng(seed)
         n = s["size"]
+        mode = "wrap" if self.wrap else "reflect"
         if source_arr is not None:
-            noise = ndimage.gaussian_filter(rng.random((n, n, 3)).astype(np.float32), (2, 2, 0))
+            noise = ndimage.gaussian_filter(rng.random((n, n, 3)).astype(np.float32), (2, 2, 0), mode=mode)
             return np.clip(source_arr * (1 - s["denoise"]) + noise * s["denoise"], 0, 1).astype(np.float32)
-        a = ndimage.gaussian_filter(rng.random((n, n, 3)).astype(np.float32), (3, 3, 0), mode="reflect")
+        a = ndimage.gaussian_filter(rng.random((n, n, 3)).astype(np.float32), (3, 3, 0), mode=mode)
         a = (a - a.min()) / (a.max() - a.min())
         return (a * np.array([0.55, 0.45, 0.35], np.float32) + 0.2).astype(np.float32)
 
@@ -161,6 +177,28 @@ class Offline:
 
 
 # ---------------------------------------------------------------- ComfyUI process
+
+NODES_SRC = os.path.join(ROOT, "comfy_nodes", "nuark_seamless")
+NODES_DST = os.path.join(COMFY_DIR, "ComfyUI", "custom_nodes", "nuark_seamless")
+
+
+def deploy_nodes():
+    """Copy our seamless nodes into ComfyUI if missing or out of date. Returns True if it copied
+    (a running ComfyUI only picks them up when it next starts)."""
+    import filecmp, shutil
+    src = os.path.join(NODES_SRC, "__init__.py")
+    dst = os.path.join(NODES_DST, "__init__.py")
+    if os.path.exists(dst) and filecmp.cmp(src, dst, shallow=False):
+        return False
+    os.makedirs(NODES_DST, exist_ok=True)
+    shutil.copyfile(src, dst)
+    return True
+
+
+def comfy_has_nodes(host):
+    with urllib.request.urlopen(host + "/object_info/NuarkSeamlessModel") as r:
+        return bool(json.load(r))
+
 
 def comfy_up(host):
     try:
@@ -194,12 +232,12 @@ def stop_comfy(proc):
 
 # ---------------------------------------------------------------- one set
 
-def run_set(s, painter, out_root, n, view_size, band, feather):
+def run_set(s, painter, out_root, n, view_size, band, feather, tiling="wrap"):
     set_dir = os.path.join(out_root, s["id"])
     os.makedirs(set_dir, exist_ok=True)
     size = s["size"]
-    source = g.load_rgb(s["source"], size) if s["source"] else None
-    compare = g.load_rgb(s["compare"], size) if s["compare"] else None
+    source = g.resize_wrap(g.load_rgb(s["source"]), size) if s["source"] else None
+    compare = g.resize_wrap(g.load_rgb(s["compare"]), size) if s["compare"] else None
     vw, vh = view_size
 
     rows = []
@@ -214,26 +252,30 @@ def run_set(s, painter, out_root, n, view_size, band, feather):
         os.makedirs(cand_dir, exist_ok=True)
         t0 = time.time()
         raw = painter.make(s, seed, source)
-        tiled, weights = g.repair(
-            raw, lambda shifted, mask: g.match_tone(painter.inpaint(s, seed, g.prefill(shifted, mask), mask), shifted, mask),
-            band, feather)
+        if tiling == "wrap":
+            tiled, weights = raw, None  # painted tileable: no repair
+        else:
+            tiled, weights = g.repair(
+                raw, lambda shifted, mask: g.match_tone(painter.inpaint(s, seed, g.prefill(shifted, mask), mask), shifted, mask),
+                band, feather)
         if s["colour"] == "hold":
             tiled = g.hold_colour(tiled, compare)
         height = g.height_map(tiled)
         normal = g.normal_map(height)
 
         seam = g.seam_scores(tiled)
-        detail = g.band_detail(tiled, weights)
-        tone = g.band_tone(tiled, weights)
-        line = g.seam_line(tiled)
         checks = {
-            "set": s["id"], "seed": seed, "size": size,
+            "set": s["id"], "seed": seed, "size": size, "tiling": tiling,
             "seam": seam, "seam_ok": seam["worst"] <= g.SEAM_MAX,
-            "band_detail": detail, "band_detail_ok": detail >= g.BAND_DETAIL_MIN,
-            "band_tone": tone, "band_tone_ok": tone <= g.BAND_TONE_MAX,
-            "seam_line": line, "seam_line_ok": line <= g.SEAM_LINE_MAX,
             "power_of_two": g.is_power_of_two(tiled.shape[0]) and tiled.shape[0] == tiled.shape[1],
         }
+        if weights is not None:  # the repaint checks only mean something after a repair
+            detail, tone, line = g.band_detail(tiled, weights), g.band_tone(tiled, weights), g.seam_line(tiled)
+            checks.update({
+                "band_detail": detail, "band_detail_ok": detail >= g.BAND_DETAIL_MIN,
+                "band_tone": tone, "band_tone_ok": tone <= g.BAND_TONE_MAX,
+                "seam_line": line, "seam_line_ok": line <= g.SEAM_LINE_MAX,
+            })
         if compare is not None:
             de = g.delta_e(tiled, compare)
             checks["delta_e"] = de
@@ -251,8 +293,8 @@ def run_set(s, painter, out_root, n, view_size, band, feather):
         with open(os.path.join(cand_dir, "checks.json"), "w", encoding="utf-8") as f:
             json.dump(checks, f, indent=2)
         rows.append({"name": name, "colour": tiled, "checks": checks})
-        print(f"{s['id']}/{name}: {'PASS' if checks['pass'] else 'FAIL'} seam {seam['worst']:.2f} "
-              f"band {detail:.2f} tone {tone:.2f} line {line:.2f}" + (f" dE {checks['delta_e']:.2f}" if "delta_e" in checks else "") +
+        print(f"{s['id']}/{name}: {'PASS' if checks['pass'] else 'FAIL'} seam {seam['worst']:.2f} " +
+              (f"band {checks['band_detail']:.2f} tone {checks['band_tone']:.2f} line {checks['seam_line']:.2f}" if weights is not None else "") + (f" dE {checks['delta_e']:.2f}" if "delta_e" in checks else "") +
               f" ({checks['seconds']} s)", flush=True)
 
     if compare is not None:
@@ -277,7 +319,7 @@ def contact(s, rows, path, thumb=480):
             sheet.paste(view.crop((0, thumb, vw, thumb * 2)), (thumb + j * vw, y))
         c = row["checks"]
         lines = [f"{s['id']} {row['name']}", f"seam {c['seam']['worst']:.2f}"]
-        if "band_detail" in c:
+        if c.get("band_detail") is not None:
             lines.append(f"band {c['band_detail']:.2f}  tone {c['band_tone']:.2f}  line {c.get('seam_line', float('nan')):.2f}")
         if c.get("delta_e") is not None:
             lines.append(f"dE {c['delta_e']:.2f}")
@@ -316,6 +358,8 @@ def main(argv=None):
     p.add_argument("--offline", action="store_true", help="fake painter, no ComfyUI (pipeline test)")
     p.add_argument("--steps", type=int, default=30)
     p.add_argument("--cfg", type=float, default=6.0)
+    p.add_argument("--tiling", choices=["wrap", "inpaint"], default="wrap",
+                   help="wrap: paint tileable with our seamless nodes (default); inpaint: repaint the seam cross")
     p.add_argument("--inpaint-denoise", type=float, default=1.0)
     p.add_argument("--band", type=int, default=96, help="half-width of the repainted cross, px at 1024")
     p.add_argument("--feather", type=int, default=32)
@@ -337,21 +381,27 @@ def main(argv=None):
 
     proc = None
     with tempfile.TemporaryDirectory(prefix="groundgen-") as work:
+        wrap = a.tiling == "wrap"
         if a.offline:
-            painter = Offline()
+            painter = Offline(wrap)
         else:
+            copied = deploy_nodes() if wrap else False
             if not comfy_up(a.host):
                 if not a.start_comfy:
                     raise SystemExit(f"ComfyUI is not answering at {a.host}; start it or pass --start-comfy")
                 print("starting ComfyUI...", flush=True)
                 proc = start_comfy(a.host)
-            painter = Comfy(a.host, a.steps, a.cfg, a.inpaint_denoise, work)
+            if wrap and not comfy_has_nodes(a.host):
+                stop_comfy(proc)
+                raise SystemExit("ComfyUI is running without the nuark_seamless nodes" +
+                                 (" (just copied in)" if copied else "") + "; restart ComfyUI and run again")
+            painter = Comfy(a.host, a.steps, a.cfg, a.inpaint_denoise, work, wrap)
         try:
             results = []
             for s in sets:
                 scale = s["size"] / 1024
                 results += run_set(s, painter, a.out, a.n, view_size,
-                                   max(8, int(a.band * scale)), max(4, int(a.feather * scale)))
+                                   max(8, int(a.band * scale)), max(4, int(a.feather * scale)), a.tiling)
         finally:
             stop_comfy(proc)
     passed = sum(1 for c in results if c["pass"])

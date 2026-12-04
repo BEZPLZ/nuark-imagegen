@@ -154,6 +154,12 @@ class PreviewTests(unittest.TestCase):
     def test_repeat_sheet(self):
         self.assertEqual(g.repeat_sheet(tileable(), n=3, tile=50).size, (150, 150))
 
+    def test_resize_wrap_keeps_a_texture_tiling(self):
+        a = tileable(seed=4)
+        out = g.resize_wrap(np.repeat(np.repeat(a, 5, axis=0), 5, axis=1)[:1254, :1254], 256)  # an awkward size
+        self.assertEqual(out.shape, (256, 256, 3))
+        self.assertLessEqual(g.seam_scores(g.resize_wrap(a[:, :, :], 128))["worst"], g.SEAM_MAX)
+
     def test_power_of_two(self):
         self.assertTrue(g.is_power_of_two(1024))
         self.assertFalse(g.is_power_of_two(1254))

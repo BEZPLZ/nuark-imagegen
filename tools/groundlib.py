@@ -32,6 +32,14 @@ def load_rgb(path, size: int | None = None) -> np.ndarray:
     return np.asarray(im, dtype=np.float32) / 255.0
 
 
+def resize_wrap(img: np.ndarray, size: int) -> np.ndarray:
+    """Resize a tileable picture so it still tiles: resize a 3x3 repeat, keep the middle."""
+    if img.shape[0] == size and img.shape[1] == size:
+        return img
+    big = to_image(np.tile(img, (3, 3, 1))).resize((size * 3, size * 3), Image.LANCZOS)
+    return (np.asarray(big, dtype=np.float32) / 255.0)[size:2 * size, size:2 * size].copy()
+
+
 def to_image(arr: np.ndarray) -> Image.Image:
     a = np.clip(arr, 0.0, 1.0)
     a = (a * 255.0 + 0.5).astype(np.uint8)
