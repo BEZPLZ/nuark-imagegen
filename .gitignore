@@ -1,0 +1,17 @@
+# Code, recipes and notes only. Models, environments and generated pictures stay out.
+/ComfyUI_windows_portable/
+/venv/
+/train-venv/
+/sd-scripts/
+/downloads/
+/runs/
+/trial/
+/comfy-log.txt
+/lora/output/
+/lora/eval/
+/lora/train/**/*.png
+/lora/_dataset_sheet.png
+__pycache__/
+*.safetensors
+*.pyc
+*.npz
