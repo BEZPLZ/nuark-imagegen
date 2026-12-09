@@ -89,6 +89,10 @@ Tool: `tools/icon.py` (venv python). Rules: `Q:/claude/nuark/docs/art-production
    apply to other items becomes a new line in ART-RULES.md the same day.
 
 ComfyUI is started if needed (no browser tab) and stopped afterwards; `--keep-comfy` leaves it up for a batch.
-A run that finds it already running leaves it running. Match check: CIELAB medians of the stone pixels vs the
-material icon; limits calibrated 2026-12-09 (see the constants in icon.py). Stones without polish words yet
+A run that finds it already running leaves it running; a start lock stops two runs starting it at once, and a
+run never stops a server with other work queued. Match check (CIELAB): candidate 0, the reskin, against the stone's
+material icon (Limestone and Fluorite INFO only: tinted by design); each polished candidate against its own reskin
+(colour, lightness, off-colour share, outline overlap). It catches wrong reskin settings, polish drift, moved shapes
+and off-colour patches on about a quarter of the stone; smaller patches are left to the eye. Numbers:
+`reviews/calibration-match-2026-12-09.md`. Stones without polish words yet
 (Gneiss, Hematite, Jasper): pass `--stone-prompt`, then add the accepted words to `STONE_PROMPT`.

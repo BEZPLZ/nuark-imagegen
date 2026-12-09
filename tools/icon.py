@@ -22,7 +22,7 @@ Nothing is written into the Prax project; the user picks by number, then the pic
 ComfyUI: started here if it is not running (--disable-auto-launch, --fp32-vae) and stopped at the end,
 unless --keep-comfy.
 """
-import argparse, csv, datetime, os, subprocess, sys
+import argparse, csv, datetime, json, os, subprocess, sys, time, urllib.request
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -61,11 +61,22 @@ POLISH_COMMON = ("realistic materials, worn scuffed leather with creases and sti
                  "grey background")
 POLISH_NEG = "sprite sheet, multiple objects, text, frame, person, body, flat texture, cartoon, plastic, blurry"
 
-# Match check limits in CIELAB (medians of the stone pixels vs the material icon). Calibrated 2026-12-09 on
-# known cases: accepted Selenite v4 colour distance 1.1-2.8, rejected blue Selenite v3 5.6-9.3, a Gypsum-white
-# stone against Selenite 3.6, accepted Sandstone 4.1-4.7. Strong stones vary more, so the colour limit scales
-# with the stone's own chroma. HSV missed the blue Selenite (saturation equal, hue ignored when that pale).
+# Match check, in CIELAB, two parts (calibrated 2026-12-09 after the Codex review; numbers in reviews/).
+# 1. The reskin (candidate 0) against the stone's material icon: catches wrong reskin settings, the cause of the
+#    2026-12-08 blue Selenite (colour off 5.6-9.3; accepted Selenite 1.1-2.8, Sandstone 4.1-4.7, Malachite 1.3;
+#    Gypsum white as Selenite 3.6). Strong stones vary more, so the limit grows with the stone's chroma.
+#    Stones that reskin_icon.py tints or saturates on purpose (TINT, SAT: Limestone, Fluorite) differ from their
+#    material icon by design (10.2 and 20.0 on accepted settings), so they are reported, not judged.
 MAX_DAB_FLOOR, MAX_DAB_SHARE, MAX_DL = 3.2, 0.15, 12.0
+# 2. Each polished candidate against its own reskin, on the same mask: catches the polish drifting the stone.
+#    Accepted polishes: colour 0.1-3.9, lightness within 2.4, off-colour share 0-8%, outline overlap 0.99.
+#    Off-colour = stone pixels farther from the reskin's median than the reskin's own 90th percentile + 3.
+#    A clearly shifted patch on a quarter of the stone gives 15% (flagged); on a tenth, 9% (not flagged: smaller or
+#    subtler patches look like the polish's normal local variation, so the eye on the sheet stays the judge;
+#    a per-area grid was tried and rejected, natural local drift reached 15.8 on Fluorite).
+#    Outline overlap below MIN_OVERLAP means the polish moved or reshaped the object, so the mask is unsure
+#    (a 3 px shift gives 0.90).
+DRIFT_DAB_FLOOR, DRIFT_DAB_SHARE, DRIFT_DL, MAX_OFF_SHARE, MIN_OVERLAP = 4.0, 0.12, 8.0, 0.12, 0.93
 
 SLOT_BG = (0x15, 0x13, 0x14)      # inventory slot
 SHEET_BG = (40, 40, 40)
@@ -200,22 +211,66 @@ def contact_sheet(path, title, candidates, neighbour_rows, extra_refs=()):
 # ------------------------------------------------------------------ ComfyUI
 
 
+START_LOCK = os.path.join(ROOT, ".comfy-start.lock")
+STALE_LOCK_S = 300
+
+
 def comfy(args):
-    """Make sure ComfyUI answers; returns the process if we started it."""
+    """Make sure ComfyUI answers; returns the process if this run started it.
+
+    One starter at a time (Codex review 2026-12-09): a lock file is taken before starting, and a run that finds
+    the lock held waits for that start to answer and then uses the server without owning it."""
     import groundgen
     if groundgen.comfy_up(HOST):
         return None
     if args.no_start:
         sys.exit("ComfyUI is not running (drop --no-start to let icon.py start it)")
-    print("starting ComfyUI (no browser tab) ...", flush=True)
-    return groundgen.start_comfy(HOST)
+    end = time.time() + STALE_LOCK_S + 60
+    while True:
+        try:
+            fd = os.open(START_LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            if groundgen.comfy_up(HOST):
+                return None
+            try:
+                if time.time() - os.path.getmtime(START_LOCK) > STALE_LOCK_S:
+                    os.remove(START_LOCK)       # a starter that died
+                    continue
+            except FileNotFoundError:
+                continue
+            if time.time() > end:
+                sys.exit(f"waited too long for another run to start ComfyUI ({START_LOCK})")
+            time.sleep(2)
+    try:
+        if groundgen.comfy_up(HOST):        # started by someone else meanwhile
+            return None
+        print("starting ComfyUI (no browser tab) ...", flush=True)
+        return groundgen.start_comfy(HOST)
+    finally:
+        os.close(fd)
+        os.remove(START_LOCK)
+
+
+def comfy_busy():
+    """True when ComfyUI has queued or running work (another run may be using the server we started)."""
+    try:
+        with urllib.request.urlopen(HOST + "/queue", timeout=5) as r:
+            q = json.load(r)
+        return bool(q.get("queue_running") or q.get("queue_pending"))
+    except OSError:
+        return False
 
 
 def comfy_done(proc, args):
     import groundgen
-    if proc and not args.keep_comfy:
-        groundgen.stop_comfy(proc)
-        print("ComfyUI stopped")
+    if not proc or args.keep_comfy:
+        return
+    if comfy_busy():
+        print("ComfyUI left running: it has other work queued (another run is using it)")
+        return
+    groundgen.stop_comfy(proc)
+    print("ComfyUI stopped")
 
 
 def gen(prompt, negative, out, name, n, seed, strength, init=None, denoise=None, steps=None):
@@ -264,8 +319,8 @@ def on_grey_1024(im):
 # ------------------------------------------------------------------ match check
 
 
-def median_lab(rgba, mask):
-    """Median CIELAB (D65) of the masked pixels, or None when too few."""
+def lab_pixels(rgba, mask):
+    """CIELAB (D65) of the masked pixels, N x 3, or None when too few."""
     c = rgba[..., :3][mask].astype(np.float64) / 255.0
     if len(c) < 20:
         return None
@@ -273,32 +328,71 @@ def median_lab(rgba, mask):
     m = np.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]])
     xyz = c @ m.T / np.array([0.9505, 1.0, 1.089])
     f = np.where(xyz > 0.008856, np.cbrt(xyz), 7.787 * xyz + 16 / 116)
-    lab = np.stack([116 * f[:, 1] - 16, 500 * (f[:, 0] - f[:, 1]), 200 * (f[:, 1] - f[:, 2])], axis=1)
-    return np.median(lab, axis=0)
+    return np.stack([116 * f[:, 1] - 16, 500 * (f[:, 0] - f[:, 1]), 200 * (f[:, 1] - f[:, 2])], axis=1)
 
 
-def match(icon128, stone_mask, stone):
-    """Stone pixels of the icon against the installed material icon of the same stone."""
-    a = np.asarray(icon128.convert("RGBA"))
-    mine = median_lab(a, (stone_mask > 0.5) & (a[..., 3] > 128))
-    ref_im = np.asarray(Image.open(material_icon(stone)).convert("RGBA"))
-    ref = median_lab(ref_im, ref_im[..., 3] > 128)
-    if mine is None or ref is None:
-        return "match CHECK: no stone found", False
-    dl = mine[0] - ref[0]
-    da, db = mine[1] - ref[1], mine[2] - ref[2]
+def overlap(a128, b128):
+    """Outline overlap (intersection over union of the opaque pixels) of two 128 px pictures."""
+    a = np.asarray(a128.convert("RGBA"))[..., 3] > 128
+    b = np.asarray(b128.convert("RGBA"))[..., 3] > 128
+    union = (a | b).sum()
+    return float((a & b).sum() / union) if union else 0.0
+
+
+def _lean(da, db):
+    return "cooler/bluer" if db < -abs(da) else "warmer/yellower" if db > abs(da) else "greener" if da < 0 else "redder"
+
+
+def compare(mine, ref, floor, share, max_dl):
+    """Median colour and lightness of two stone-pixel sets; returns (problems, dab, limit, dl)."""
+    med, rm = np.median(mine, axis=0), np.median(ref, axis=0)
+    da, db, dl = med[1] - rm[1], med[2] - rm[2], med[0] - rm[0]
     dab = float(np.hypot(da, db))
-    limit = max(MAX_DAB_FLOOR, MAX_DAB_SHARE * float(np.hypot(ref[1], ref[2])))
+    limit = max(floor, share * float(np.hypot(rm[1], rm[2])))
     bad = []
     if dab > limit:
-        lean = "cooler/bluer" if db < -abs(da) else "warmer/yellower" if db > abs(da) else \
-            "greener" if da < 0 else "redder"
-        bad.append(f"colour ({lean})")
-    if abs(dl) > MAX_DL:
+        bad.append(f"colour ({_lean(da, db)})")
+    if abs(dl) > max_dl:
         bad.append("darker" if dl < 0 else "lighter")
+    return bad, dab, limit, dl
+
+
+def stone_px(img128, stone_mask):
+    a = np.asarray(img128.convert("RGBA"))
+    return lab_pixels(a, (stone_mask > 0.5) & (a[..., 3] > 128))
+
+
+def match_reskin(reskin128, stone_mask, stone):
+    """Candidate 0: the reskin's stone against the installed material icon."""
+    mine = stone_px(reskin128, stone_mask)
+    ref_im = np.asarray(Image.open(material_icon(stone)).convert("RGBA"))
+    ref = lab_pixels(ref_im, ref_im[..., 3] > 128)
+    if mine is None or ref is None:
+        return "stone CHECK: no stone found", False
+    bad, dab, limit, dl = compare(mine, ref, MAX_DAB_FLOOR, MAX_DAB_SHARE, MAX_DL)
+    nums = f"colour off {dab:.1f} (limit {limit:.1f}), lightness {dl:+.1f} vs {stone} icon"
+    if stone in reskin_icon.TINT or stone in reskin_icon.SAT:
+        return f"stone INFO (tinted by design in reskin_icon.py): {nums}", True
+    return f"stone {'PASS' if not bad else 'CHECK ' + ', '.join(bad)}: {nums}", not bad
+
+
+def match_polish(polished128, reskin128, stone_mask):
+    """A polished candidate against its own reskin: did the polish move the stone or the shape?"""
+    ov = overlap(reskin128, polished128)
+    mine, ref = stone_px(polished128, stone_mask), stone_px(reskin128, stone_mask)
+    if mine is None or ref is None:
+        return f"polish CHECK: no stone found, outline {ov:.2f}", False
+    bad, dab, limit, dl = compare(mine, ref, DRIFT_DAB_FLOOR, DRIFT_DAB_SHARE, DRIFT_DL)
+    rm = np.median(ref, axis=0)
+    far = float(np.percentile(np.hypot(ref[:, 1] - rm[1], ref[:, 2] - rm[2]), 90)) + 3.0
+    off = float((np.hypot(mine[:, 1] - rm[1], mine[:, 2] - rm[2]) > far).mean())
+    if off > MAX_OFF_SHARE:
+        bad.append("off-colour patch")
+    if ov < MIN_OVERLAP:
+        bad.append("shape moved, mask unsure")
     verdict = "PASS" if not bad else "CHECK " + ", ".join(bad)
-    text = f"match {verdict}: colour off {dab:.1f} (limit {limit:.1f}), lightness {dl:+.1f} vs {stone} icon"
-    return text, not bad
+    return (f"polish {verdict}: colour {dab:.1f} (limit {limit:.1f}), lightness {dl:+.1f}, off-colour {off:.0%}, "
+            f"outline {ov:.2f} vs its reskin"), not bad
 
 
 # ------------------------------------------------------------------ brief
@@ -440,6 +534,8 @@ def cmd_finish(a):
     if stone not in STONE_PROMPT and not a.stone_prompt:
         sys.exit(f"no polish prompt for {stone} yet; give --stone-prompt and add it to STONE_PROMPT once accepted")
     master = a.master if os.path.isabs(a.master) or os.path.exists(a.master) else f"{ART}/{a.master}"
+    if not os.path.exists(master):
+        sys.exit(f"master not found: {master}")
     out = next_dir(os.path.join(ROOT, "runs", "items", a.item), "finish")
 
     # 1. Reskin (stone-forward settings live in reskin_icon.py: DETAIL, SHADE, SAT, TINT).
@@ -470,7 +566,7 @@ def cmd_finish(a):
         final = finish_icon.finish(square_trim(full_rgba).resize((128, 128), Image.LANCZOS))
         dst = os.path.join(out, f"item_{a.item}-{num}.png")
         final.save(dst)
-        text, ok = match(aligned128, mask, stone)
+        text, ok = match_reskin(base, mask, stone) if num == 0 else match_polish(aligned128, base, mask)
         cands.append((num, final, f"{caption} | {text}"))
         report.append(f"{num}: {os.path.basename(dst)} {caption} | {text}")
     finish_one(0, base, base, "reskin only")

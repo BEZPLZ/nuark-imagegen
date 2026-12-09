@@ -15,3 +15,4 @@ __pycache__/
 *.safetensors
 *.pyc
 *.npz
+.comfy-start.lock
