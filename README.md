@@ -70,3 +70,25 @@ Spec: `LLM_Library/Develop/StudioTools/SPEC-ground-textures.md`. Code: `tools/gr
 maps, no GPU) and `tools/groundgen.py` (ComfyUI driver). How to run: `ground/README.md`.
 
 Tests (no GPU): `venv\Scripts\python.exe -m unittest discover -s tools -p "test_*.py"`
+
+## Item icons: the agreed process (from 2026-12-09)
+
+Tool: `tools/icon.py` (venv python). Rules: `Q:/claude/nuark/docs/art-production/ART-RULES.md`.
+
+1. **Questions first.** `icon.py brief <ids> --label <family>` writes `runs/briefs/<label>/brief.md` (read, shape,
+   colour, edit-or-new, neighbours, Claude's plan; one block per item) and `_neighbours.png` (current icon or master,
+   the tier's material icon, the icons it sits beside, all at 48 px). Claude adds the ART-RULES numbers that apply
+   and sends both. Ask once per family. No GPU work until the answers are back.
+2. **Drafts** (only for a new shape or an edit): `icon.py draft <id> --prompt "..." [--like PNG] [--n 4]` ->
+   `runs/items/<id>/draft-<k>/_sheet.png`, numbered, beside the neighbours.
+3. **Finish** from the pick: `icon.py finish <id> --master PNG --what "..."` runs the house recipe (reskin to the tier
+   stone, polish at denoise 0.4 with two seeds, cut, rim + outline, match check) -> `runs/items/<id>/finish-<k>/`
+   with `item_<id>-<n>.png`, `match.txt` and a numbered `_sheet.png`. Candidate 0 is the reskin without the polish.
+   About 40 s for one item with ComfyUI already up.
+4. The user picks by number; install by hand (sprite meta settings, see icon-briefs.md). A rejection that would
+   apply to other items becomes a new line in ART-RULES.md the same day.
+
+ComfyUI is started if needed (no browser tab) and stopped afterwards; `--keep-comfy` leaves it up for a batch.
+A run that finds it already running leaves it running. Match check: CIELAB medians of the stone pixels vs the
+material icon; limits calibrated 2026-12-09 (see the constants in icon.py). Stones without polish words yet
+(Gneiss, Hematite, Jasper): pass `--stone-prompt`, then add the accepted words to `STONE_PROMPT`.
