@@ -22,7 +22,7 @@ Nothing is written into the Prax project; the user picks by number, then the pic
 ComfyUI: started here if it is not running (--disable-auto-launch, --fp32-vae) and stopped at the end,
 unless --keep-comfy.
 """
-import argparse, csv, datetime, json, os, subprocess, sys, time, urllib.request
+import argparse, csv, datetime, json, os, re, subprocess, sys, time, urllib.request
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -117,10 +117,13 @@ def installed(item_id):
     return p if os.path.exists(p) else None
 
 
-def stone_of(row):
-    """Tier stone of a piece of gear, or None (materials, consumables, odd tiers)."""
+def stone_of(row, brief_row=None):
+    """Tier stone of a piece of gear, or None (materials, consumables, odd tiers, and items whose brief-table row
+    names no material: the accessories 230-261 have tiers 10-40 but no stone)."""
     if row.get("category") != "Equipment":
         return None
+    if brief_row is not None and "material" in brief_row:
+        return brief_row["material"] if brief_row["material"] in reskin_icon.MATERIALS else None
     by_tier = {t: name for name, (t, _) in reskin_icon.MATERIALS.items()}
     try:
         return by_tier.get(int(row.get("tier") or -1))
@@ -416,14 +419,19 @@ def cmd_brief(a):
              f"Written {datetime.date.today():%Y-%m-%d}. Answer under each item (a word is fine where the plan "
              "is right). No drafts run until the answers are back. Rules: "
              "`Q:/claude/nuark/docs/art-production/ART-RULES.md`.", ""]
-    sheet_rows = []
+    sheet_rows, table, old_briefs = [], ["| id | name | slot | tier | icon | brief table | stone |",
+                                         "|---|---|---|---|---|---|---|"], set()
+    if a.family:
+        lines[2] = (f"Written {datetime.date.today():%Y-%m-%d}. One set of questions for the whole family: answer once, "
+                    "and name any item that is an exception. No drafts run until the answers are back. Rules: "
+                    "`Q:/claude/nuark/docs/art-production/ART-RULES.md`.")
     for item in a.items:
         r = rows.get(item)
         if not r:
             sys.exit(f"item {item} is not in item-icon-tracker.tsv")
-        stone = stone_of(r)
-        have = installed(item)
         b = briefs.get(item, {})
+        stone = stone_of(r, briefs.get(item))
+        have = installed(item)
         src = (b.get("source") or "").split(" ")[0]
         src_path = resolve_src(src)
         how = b.get("how") or ("has an icon" if have else "not listed")
@@ -449,16 +457,32 @@ def cmd_brief(a):
         if stone and stone not in STONE_PROMPT and not have:
             plan += f". No {stone} polish words yet: Claude proposes them here for your OK"
         read_hint = f"\"{r['name']}\"" + (f" ({r['slot']})" if r["slot"] else f" ({r['category']})")
-        lines += [f"## {item} {r['name']}", "",
-                  f"{r['category']} · slot {r['slot'] or '-'} · tier {r['tier'] or '-'} · tracker: {r['status']} · "
-                  f"brief table: {how}" + (f" from `{src}`" if src else ""), ""]
-        if b.get("brief"):
-            lines += [f"> Old brief: {b['brief']}", ""]
-        lines += [QUESTIONS.format(read_hint=read_hint, colour_hint=colour_hint, edit_hint=edit_hint, plan=plan), ""]
+        if a.family:
+            table.append(f"| {item} | {r['name']} | {r['slot'] or '-'} | {r['tier'] or '-'} | "
+                         f"{'yes' if have else 'no'} | {how}" + (f" `{src}`" if src else "") + f" | {stone or '-'} |")
+            if b.get("brief"):
+                # One line per distinct look: drop the per-kind "Edit item_N.png: same object..." lead-in.
+                old_briefs.add(re.sub(r"^Edit item_\d+\.png: same object, shape and framing, ", "", b["brief"]))
+        else:
+            lines += [f"## {item} {r['name']}", "",
+                      f"{r['category']} · slot {r['slot'] or '-'} · tier {r['tier'] or '-'} · tracker: {r['status']} · "
+                      f"brief table: {how}" + (f" from `{src}`" if src else ""), ""]
+            if b.get("brief"):
+                lines += [f"> Old brief: {b['brief']}", ""]
+            lines += [QUESTIONS.format(read_hint=read_hint, colour_hint=colour_hint, edit_hint=edit_hint, plan=plan),
+                      ""]
         own = [("current", Image.open(have))] if have else []
         if src_path:
             own.append(("master" if src.startswith("masters/") else f"from {src}", Image.open(src_path)))
         sheet_rows.append((f"{item} {r['name']}", own, nb, stone))
+    if a.family:
+        lines += ["## Family questions", "",
+                  QUESTIONS.format(read_hint="the family below", colour_hint="see the stone column below",
+                                   edit_hint="see the icon and brief-table columns below. Keep, edit or new?",
+                                   plan="Claude fills this in before sending"),
+                  "## Items", ""] + table + [""]
+        if old_briefs:
+            lines += ["Old briefs in the table:", ""] + [f"> {t}" for t in sorted(old_briefs)] + [""]
     lines += ["## Rules that touch this batch", "",
               "Claude: list the ART-RULES.md numbers that apply, with one line each, before sending.", ""]
     with open(os.path.join(out, "brief.md"), "w", encoding="utf-8", newline="\n") as f:
@@ -528,7 +552,7 @@ def cmd_draft(a):
 def cmd_finish(a):
     rows = tracker()
     r = rows.get(a.item) or sys.exit(f"item {a.item} is not in item-icon-tracker.tsv")
-    stone = a.stone or stone_of(r)
+    stone = a.stone or stone_of(r, briefs_tsv().get(a.item))
     if not stone:
         sys.exit(f"item {a.item} has no tier stone; give --stone (one of {', '.join(reskin_icon.MATERIALS)})")
     if stone not in STONE_PROMPT and not a.stone_prompt:
@@ -595,6 +619,7 @@ def main(argv=None):
     b = sub.add_parser("brief", help="question round for one or more items (no GPU)")
     b.add_argument("items", nargs="+")
     b.add_argument("--label")
+    b.add_argument("--family", action="store_true", help="one question block for the batch plus an item table")
 
     def comfy_flags(p):
         p.add_argument("--keep-comfy", action="store_true", help="leave ComfyUI running afterwards")
