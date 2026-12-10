@@ -20,9 +20,12 @@ def post(path, data):
 
 
 def upload(path):
-    """Upload an init image to ComfyUI's input folder (multipart by hand)."""
+    """Upload an init image to ComfyUI's input folder (multipart by hand).
+
+    The uploaded name gets a unique prefix: callers reuse base names (icon.py always writes
+    _init.png), and two jobs on one ComfyUI would otherwise overwrite each other's picture."""
     boundary = uuid.uuid4().hex
-    name = os.path.basename(path)
+    name = f"{uuid.uuid4().hex[:8]}-{os.path.basename(path)}"
     with open(path, "rb") as f:
         body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"{name}\"\r\n"
                 f"Content-Type: image/png\r\n\r\n").encode() + f.read() + \

@@ -90,7 +90,9 @@ Tool: `tools/icon.py` (venv python). Rules: `Q:/claude/nuark/docs/art-production
 
 ComfyUI is started if needed (no browser tab) and stopped afterwards; `--keep-comfy` leaves it up for a batch.
 A run that finds it already running leaves it running; a start lock stops two runs starting it at once, and a
-run never stops a server with other work queued. Match check (CIELAB): candidate 0, the reskin, against the stone's
+run never stops a server with other work queued. Two jobs may run at once on one server: since 2026-12-09
+`gen.py upload()` gives each start picture a unique name in ComfyUI's input folder (before that, every icon.py job
+uploaded `_init.png` and parallel jobs drew from each other's picture). Match check (CIELAB): candidate 0, the reskin, against the stone's
 material icon (Limestone and Fluorite INFO only: tinted by design); each polished candidate against its own reskin
 (colour, lightness, off-colour share, outline overlap). It catches wrong reskin settings, polish drift, moved shapes
 and off-colour patches on about a quarter of the stone; smaller patches are left to the eye. Numbers:
