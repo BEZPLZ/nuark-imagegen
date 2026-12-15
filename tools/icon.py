@@ -53,6 +53,7 @@ STONE_PROMPT = {
                  "edges with visible thickness",
     "Fluorite": "translucent violet fluorite crystal slabs with green colour bands, glassy cubic cleavage faces catching "
                 "light, sharp chipped edges with visible thickness",
+    "Gneiss": "carved banded gneiss slabs, dark warm grey with wavy light and dark mineral bands, matte with a faint sheen, chipped edges with visible thickness",
     "Malachite": "green malachite slabs with concentric dark and light green rings, waxy polished sheen, chipped edges "
                  "with visible thickness",
 }
