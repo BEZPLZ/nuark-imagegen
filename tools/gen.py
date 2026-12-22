@@ -7,10 +7,17 @@ Usage:
 
 Writes PNGs to --out and prints their paths. Standard library only.
 """
-import argparse, json, os, random, shutil, time, urllib.parse, urllib.request, uuid
+import argparse, json, os, random, re, shutil, sys, time, urllib.parse, urllib.request, uuid
 
 HOST = "http://127.0.0.1:8188"
 CKPT = "sd_xl_base_1.0.safetensors"
+RETIRED_PLAN = "Q:/claude/nuark/docs/asset-records/PLAN-lora-replacement.md"
+
+
+def refuse_retired(lora):
+    """praxicon v1 was retired 2026-12-22: nothing new is made with it."""
+    if lora and re.split(r"[\\/]", lora.strip())[-1].lower().startswith("praxicon"):
+        sys.exit(f"refused: the praxicon LoRA is retired ({lora}). Use plain SDXL. See {RETIRED_PLAN}")
 
 
 def post(path, data):
@@ -36,6 +43,7 @@ def upload(path):
 
 
 def workflow(a, seed):
+    refuse_retired(a.lora)
     g = {"ckpt": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": CKPT}}}
     model, clip = ["ckpt", 0], ["ckpt", 1]
     if a.lora:
@@ -74,13 +82,14 @@ def main():
     p.add_argument("--steps", type=int, default=30)
     p.add_argument("--cfg", type=float, default=6.5)
     p.add_argument("--size", type=int, default=1024)
-    p.add_argument("--lora", help="file name in ComfyUI/models/loras, e.g. praxicon-v1.safetensors")
+    p.add_argument("--lora", help="file name in ComfyUI/models/loras (praxicon is retired and refused)")
     p.add_argument("--lora-strength", type=float, default=0.9)
     p.add_argument("--init")
     p.add_argument("--denoise", type=float, default=0.55)
     p.add_argument("--out", default=".")
     p.add_argument("--name", default="gen")
     a = p.parse_args()
+    refuse_retired(a.lora)
     os.makedirs(a.out, exist_ok=True)
     base = a.seed if a.seed is not None else random.randint(0, 2**31)
     ids = [post("/prompt", {"prompt": workflow(a, base + i)})["prompt_id"] for i in range(a.n)]

@@ -1,4 +1,4 @@
-"""Draft Prax icon masters from icon-masters.tsv with the praxicon LoRA.
+"""Draft Prax icon masters from icon-masters.tsv in plain SDXL.
 
 Usage (any python; needs ComfyUI running with --fp32-vae):
   python tools/gen_icon.py armor-head-universal-helm            # one master by file stem
@@ -20,7 +20,6 @@ ROOT = os.path.dirname(HERE)
 ART = "Q:/claude/nuark/docs/art-production"
 NUARK = "Q:/claude/nuark"
 VENV_PY = os.path.join(ROOT, "venv", "Scripts", "python.exe")
-LORA = "praxicon-v1-000005.safetensors"
 NEG = ("text, watermark, signature, frame, border, photo, blurry, multiple objects, sprite sheet, "
        "multiple views, hands, person, mannequin, head, table, floor, ground shadow, cropped")
 STONE = "chalk-white carved stone"
@@ -31,10 +30,10 @@ def masters():
 
 
 def brief_to_prompt(brief):
-    """Old-direction brief -> LoRA vocabulary (stone held by wide black tabs)."""
+    """Old-direction brief -> prompt (stone held by wide black tabs)."""
     p = re.sub(r"\bmineral\b", STONE, brief)
     p = p.replace("Trim:", "Trim is").replace(" (as on the Gypsum Rod, item_3)", "")
-    return f"praxicon, {p.rstrip('.')}, each stone held at its edges by wide black tabs, grey background"
+    return f"{p.rstrip('.')}, each stone held at its edges by wide black tabs, grey background"
 
 
 def run(cmd):
@@ -48,12 +47,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("stem", nargs="?")
     ap.add_argument("--list", action="store_true")
-    ap.add_argument("--prompt", help="free prompt (praxicon is added if missing)")
+    ap.add_argument("--prompt", help="free prompt")
     ap.add_argument("--like", help="master stem to start from (img2img)")
     ap.add_argument("--denoise", type=float, default=0.65)
     ap.add_argument("--n", type=int, default=4)
     ap.add_argument("--seed", type=int, default=None)
-    ap.add_argument("--strength", type=float, default=0.9)
     ap.add_argument("--avoid", default="", help="extra negative-prompt words, e.g. 'bouquet, loose flowers'")
     ap.add_argument("--no-tiers", action="store_true", help="skip the stone reskin sheet (plants, tools, etc.)")
     a = ap.parse_args()
@@ -68,7 +66,7 @@ def main():
         ap.error("give a master stem, or --list")
 
     if a.prompt:
-        prompt = a.prompt if a.prompt.startswith("praxicon") else "praxicon, " + a.prompt
+        prompt = a.prompt
     else:
         row = next((r for r in rows if os.path.basename(r["file"]) == a.stem + ".png"), None)
         if not row:
@@ -78,10 +76,10 @@ def main():
     out = os.path.join(ROOT, "runs", a.stem)
     os.makedirs(out, exist_ok=True)
     open(os.path.join(out, "prompt.txt"), "a", encoding="utf-8").write(
-        f"{prompt}\n  like={a.like} denoise={a.denoise} seed={a.seed} lora={LORA}@{a.strength}\n")
+        f"{prompt}\n  like={a.like} denoise={a.denoise} seed={a.seed} plain SDXL\n")
 
     cmd = [sys.executable, f"{HERE}/gen.py", "--prompt", prompt, "--negative", NEG + (", " + a.avoid if a.avoid else ""), "--n", str(a.n),
-           "--lora", LORA, "--lora-strength", str(a.strength), "--out", out, "--name", a.stem]
+           "--out", out, "--name", a.stem]
     if a.seed is not None:
         cmd += ["--seed", str(a.seed)]
     if a.like:

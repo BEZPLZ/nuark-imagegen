@@ -12,7 +12,7 @@ brief   No GPU. Writes runs/briefs/<label>/brief.md (one block of questions per 
 draft   Text-only (or --like PNG for img2img) drafts of a Gypsum-white master; cut out; one numbered
         contact sheet with the item's neighbours at game size. Output runs/items/<id>/draft-<k>/.
 finish  The house recipe from a picked master: stone-forward reskin to the item's tier stone ->
-        realism polish (img2img, denoise 0.4, LoRA 0.6, two seeds) -> cut out -> rim and outline
+        realism polish (img2img, denoise 0.4, plain SDXL, two seeds) -> cut out -> rim and outline
         (finish_icon.py) -> match check of the stone against the installed material icon ->
         numbered contact sheet. Candidate 0 is the reskin without the polish.
         Output runs/items/<id>/finish-<k>/item_<id>-<n>.png.
@@ -33,7 +33,6 @@ NUARK = "Q:/claude/nuark"
 ART = f"{NUARK}/docs/art-production"
 ICONS = f"{NUARK}/Assets/Resources/ItemIcons"
 HOST = "http://127.0.0.1:8188"
-LORA = "praxicon-v1-000005.safetensors"
 
 sys.path.insert(0, HERE)
 sys.path.insert(0, f"{ART}/tools")
@@ -277,9 +276,9 @@ def comfy_done(proc, args):
     print("ComfyUI stopped")
 
 
-def gen(prompt, negative, out, name, n, seed, strength, init=None, denoise=None, steps=None):
+def gen(prompt, negative, out, name, n, seed, init=None, denoise=None, steps=None):
     cmd = [sys.executable, f"{HERE}/gen.py", "--prompt", prompt, "--negative", negative, "--n", str(n),
-           "--lora", LORA, "--lora-strength", str(strength), "--out", out, "--name", name]
+           "--out", out, "--name", name]
     if seed is not None:
         cmd += ["--seed", str(seed)]
     if steps:
@@ -451,7 +450,7 @@ def cmd_brief(a):
             plan = f"`icon.py draft {item} --like {src_path}` (img2img, denoise 0.5-0.6), then `finish` on your pick"
         else:
             edit_hint = "no icon yet and no master: new drafts."
-            plan = (f"`icon.py draft {item}` text-only, 4 drafts at LoRA 0.9, then `finish` on your pick"
+            plan = (f"`icon.py draft {item}` text-only, 4 drafts in plain SDXL, then `finish` on your pick"
                     + (f" into {stone}" if stone else ""))
         colour_hint = (f"tier {r['tier']} = {stone}; the match check holds the stone to item_"
                        f"{reskin_icon.MATERIALS[stone][1]}" if stone else "no tier stone")
@@ -518,18 +517,18 @@ def cmd_draft(a):
     rows = tracker()
     r = rows.get(a.item) or sys.exit(f"item {a.item} is not in item-icon-tracker.tsv")
     out = next_dir(os.path.join(ROOT, "runs", "items", a.item), "draft")
-    prompt = a.prompt if a.prompt.startswith("praxicon") else "praxicon, " + a.prompt
+    prompt = a.prompt
     init = None
     if a.like:
         init = os.path.join(out, "_init.png")
         on_grey_1024(Image.open(a.like)).save(init)
     with open(os.path.join(out, "job.txt"), "w", encoding="utf-8") as f:
         f.write(f"item {a.item} {r['name']}\nprompt: {prompt}\navoid: {a.avoid}\nlike: {a.like} denoise {a.denoise}\n"
-                f"n {a.n} seed {a.seed} steps {a.steps} lora {LORA}@{a.strength}\n")
+                f"n {a.n} seed {a.seed} steps {a.steps} plain SDXL\n")
     proc = comfy(a)
     try:
         drafts = gen(prompt, DRAFT_NEG + (", " + a.avoid if a.avoid else ""), out, f"i{a.item}", a.n, a.seed,
-                     a.strength, init, a.denoise, a.steps)
+                     init, a.denoise, a.steps)
     finally:
         comfy_done(proc, a)
     os.makedirs(os.path.join(out, "cut"), exist_ok=True)
@@ -574,14 +573,14 @@ def cmd_finish(a):
     on_grey_1024(base).save(init)
 
     # 2. Realism polish.
-    prompt = f"praxicon, {a.what}, {a.stone_prompt or STONE_PROMPT[stone]}, {a.common or POLISH_COMMON}"
+    prompt = f"{a.what}, {a.stone_prompt or STONE_PROMPT[stone]}, {a.common or POLISH_COMMON}"
     with open(os.path.join(out, "job.txt"), "w", encoding="utf-8") as f:
         f.write(f"item {a.item} {r['name']} -> {stone}\nmaster: {master}\nprompt: {prompt}\n"
-                f"denoise {a.denoise} lora {LORA}@{a.strength} n {a.n} seed {a.seed}\n")
+                f"denoise {a.denoise} plain SDXL n {a.n} seed {a.seed}\n")
     proc = comfy(a)
     try:
         raws = gen(prompt, POLISH_NEG, os.path.join(out, "raw"), f"i{a.item}-d{int(a.denoise * 100)}", a.n, a.seed,
-                   a.strength, init, a.denoise)
+                   init, a.denoise)
     finally:
         comfy_done(proc, a)
 
@@ -626,7 +625,6 @@ def main(argv=None):
         p.add_argument("--keep-comfy", action="store_true", help="leave ComfyUI running afterwards")
         p.add_argument("--no-start", action="store_true", help="fail instead of starting ComfyUI")
         p.add_argument("--seed", type=int, default=None)
-        p.add_argument("--strength", type=float)
 
     d = sub.add_parser("draft", help="draft masters for one item")
     d.add_argument("item")
@@ -654,10 +652,8 @@ def main(argv=None):
     if a.cmd == "brief":
         cmd_brief(a)
     elif a.cmd == "draft":
-        a.strength = a.strength or 0.9
         cmd_draft(a)
     else:
-        a.strength = a.strength or 0.6
         a.seed = 4242 if a.seed is None else a.seed
         cmd_finish(a)
 

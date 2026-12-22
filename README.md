@@ -63,6 +63,9 @@ Claude's scripts talk to the same address.
   chalk-white carved stone held by wide black tabs. First run: armor-head-universal-helm.
 
 - 2026-12-02: ladder icons 1056-1062 accepted in game, committed Prax 7b8d811e. ComfyUI stopped; start it again with ComfyUI_windows_portable/run_nvidia_gpu.bat (keeps --fp32-vae).
+- 2026-12-22: **praxicon v1 is retired.** The icon tools run plain SDXL, `gen.py --lora` refuses any `praxicon` file, and the
+  five copies ComfyUI could load moved to `retired/praxicon-v1/` (kept as evidence, with `lora/output`; don't delete).
+  Why and what next: `Q:/claude/nuark/docs/asset-records/PLAN-lora-replacement.md`. Older notes here are left as written.
 
 ## Ground textures (studio tool 2, from 2026-12-04)
 
